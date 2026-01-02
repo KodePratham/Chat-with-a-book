@@ -1,25 +1,28 @@
 /**
  * Extract text content from a PDF file
- * Uses pdfjs-dist with worker disabled for browser compatibility
+ * Uses pdfjs-dist with worker for better performance
  */
 export async function extractTextFromPDF(file: File): Promise<string> {
+  console.log("[PDF] Starting PDF extraction for:", file.name);
+  
   // Dynamically import pdfjs-dist to avoid server-side loading issues
   const pdfjsLib = await import("pdfjs-dist");
   
-  // Disable worker to avoid loading issues
-  (pdfjsLib as any).GlobalWorkerOptions.workerSrc = "";
+  // Set worker source to the local worker file
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+  console.log("[PDF] Worker source set to:", pdfjsLib.GlobalWorkerOptions.workerSrc);
   
   const arrayBuffer = await file.arrayBuffer();
+  console.log("[PDF] File loaded into memory, size:", arrayBuffer.byteLength, "bytes");
   
-  // Load PDF with worker disabled
+  // Load PDF
   const loadingTask = pdfjsLib.getDocument({
     data: arrayBuffer,
-    useWorkerFetch: false,
-    isEvalSupported: false,
-    disableFontFace: true,
   });
   
   const pdf = await loadingTask.promise;
+  console.log("[PDF] PDF loaded, pages:", pdf.numPages);
+  
   let fullText = "";
 
   for (let i = 1; i <= pdf.numPages; i++) {
@@ -29,8 +32,10 @@ export async function extractTextFromPDF(file: File): Promise<string> {
       .map((item: any) => item.str)
       .join(" ");
     fullText += pageText + "\n";
+    console.log(`[PDF] Extracted page ${i}/${pdf.numPages}, chars: ${pageText.length}`);
   }
 
+  console.log("[PDF] Total extracted text length:", fullText.length);
   return fullText;
 }
 
@@ -42,6 +47,9 @@ export function splitTextIntoChunks(
   chunkSize: number = 500,
   overlap: number = 50
 ): Array<{ text: string; startIndex: number; endIndex: number }> {
+  console.log("[Chunking] Starting text chunking, text length:", text.length);
+  console.log("[Chunking] Chunk size:", chunkSize, "Overlap:", overlap);
+  
   const chunks = [];
   let start = 0;
 
@@ -55,5 +63,6 @@ export function splitTextIntoChunks(
     start += chunkSize - overlap;
   }
 
+  console.log("[Chunking] Created", chunks.length, "chunks");
   return chunks;
 }

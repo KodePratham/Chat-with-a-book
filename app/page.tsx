@@ -16,6 +16,7 @@ interface EmbeddingState {
 
 export default function Home() {
   const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [hfApiKey, setHfApiKey] = useState<string>("");
   const [isConfigured, setIsConfigured] = useState(false);
   const [embeddingState, setEmbeddingState] = useState<EmbeddingState>({
     isEmbedding: false,
@@ -28,6 +29,14 @@ export default function Home() {
 
   const handleEmbedPDF = useCallback(async () => {
     if (!pdfFile) return;
+
+    if (!hfApiKey || hfApiKey.trim() === "") {
+      setEmbeddingState((prev) => ({
+        ...prev,
+        error: "Please enter your Hugging Face API key",
+      }));
+      return;
+    }
 
     setEmbeddingState((prev) => ({
       ...prev,
@@ -54,7 +63,7 @@ export default function Home() {
       }
 
       // Embed and store in Voy
-      const result = await embedPDFToVoy(pdfFile, chunks, (progress) => {
+      const result = await embedPDFToVoy(pdfFile, chunks, hfApiKey, (progress) => {
         setEmbeddingState((prev) => ({ ...prev, progress }));
       });
 
@@ -75,7 +84,7 @@ export default function Home() {
         progress: null,
       }));
     }
-  }, [pdfFile]);
+  }, [pdfFile, hfApiKey]);
 
   const handleDragOver = (e: DragEvent) => {
     e.preventDefault();
@@ -122,6 +131,31 @@ export default function Home() {
               </p>
             </div>
 
+            {/* Hugging Face API Key Input */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-600">
+                🤗 Hugging Face API Key
+              </label>
+              <input
+                type="password"
+                value={hfApiKey}
+                onChange={(e) => setHfApiKey(e.target.value)}
+                placeholder="hf_xxxxxxxxxxxxxxxxxx"
+                className="mac-input w-full text-sm"
+              />
+              <p className="text-[10px] text-slate-500">
+                Get your free API key from{" "}
+                <a
+                  href="https://huggingface.co/settings/tokens"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-blue-600 underline hover:text-blue-800"
+                >
+                  huggingface.co/settings/tokens
+                </a>
+              </p>
+            </div>
+
             <div
               onDragOver={handleDragOver}
               onDrop={handleDrop}
@@ -152,15 +186,18 @@ export default function Home() {
 
             <div className="flex justify-center gap-4 pt-2">
               <button
-                onClick={() => setPdfFile(null)}
+                onClick={() => {
+                  setPdfFile(null);
+                  setHfApiKey("");
+                }}
                 className="aqua-button !from-slate-300 !to-slate-500 !text-slate-800"
               >
                 Clear
               </button>
               <button
-                disabled={!pdfFile}
-                onClick={() => pdfFile && setIsConfigured(true)}
-                className={`aqua-button ${!pdfFile ? "opacity-50 grayscale cursor-not-allowed" : ""}`}
+                disabled={!pdfFile || !hfApiKey.trim()}
+                onClick={() => pdfFile && hfApiKey.trim() && setIsConfigured(true)}
+                className={`aqua-button ${!pdfFile || !hfApiKey.trim() ? "opacity-50 grayscale cursor-not-allowed" : ""}`}
               >
                 Initialize
               </button>
@@ -244,6 +281,7 @@ export default function Home() {
           <button
             onClick={() => {
               setIsConfigured(false);
+              setHfApiKey("");
               setEmbeddingState({
                 isEmbedding: false,
                 isEmbedded: false,
@@ -314,7 +352,7 @@ export default function Home() {
                 )}
               </div>
               <p className="text-xs text-slate-400">
-                Using Transformers.js with all-MiniLM-L6-v2 model
+                Using Hugging Face API with EmbeddingGemma-300M
               </p>
             </div>
           ) : embeddingState.isEmbedded ? (
@@ -335,7 +373,7 @@ export default function Home() {
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-slate-600">Embedding model:</span>
-                  <span className="font-bold text-slate-800">MiniLM-L6-v2</span>
+                  <span className="font-bold text-slate-800">EmbeddingGemma-300M</span>
                 </div>
               </div>
               <p className="text-sm text-slate-500 leading-relaxed">
