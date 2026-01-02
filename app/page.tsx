@@ -1,10 +1,81 @@
 "use client";
 
-import { useState, DragEvent } from "react";
+import { useState, DragEvent, useCallback } from "react";
+import { extractTextFromPDF, splitTextIntoChunks } from "../lib/pdfUtils";
+import { PDFChunk } from "../lib/types";
+import { embedPDFToVoy, EmbeddingProgress, searchVoy } from "../lib/embeddingStore";
+
+interface EmbeddingState {
+  isEmbedding: boolean;
+  isEmbedded: boolean;
+  progress: EmbeddingProgress | null;
+  serializedIndex: string | null;
+  chunks: PDFChunk[];
+  error: string | null;
+}
 
 export default function Home() {
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [isConfigured, setIsConfigured] = useState(false);
+  const [embeddingState, setEmbeddingState] = useState<EmbeddingState>({
+    isEmbedding: false,
+    isEmbedded: false,
+    progress: null,
+    serializedIndex: null,
+    chunks: [],
+    error: null,
+  });
+
+  const handleEmbedPDF = useCallback(async () => {
+    if (!pdfFile) return;
+
+    setEmbeddingState((prev) => ({
+      ...prev,
+      isEmbedding: true,
+      isEmbedded: false,
+      error: null,
+      progress: {
+        current: 0,
+        total: 0,
+        status: "loading-model",
+        message: "Extracting text from PDF...",
+      },
+    }));
+
+    try {
+      // Extract text from PDF
+      const text = await extractTextFromPDF(pdfFile);
+
+      // Split into chunks
+      const chunks = splitTextIntoChunks(text, 500, 50);
+
+      if (chunks.length === 0) {
+        throw new Error("No text content found in PDF");
+      }
+
+      // Embed and store in Voy
+      const result = await embedPDFToVoy(pdfFile, chunks, (progress) => {
+        setEmbeddingState((prev) => ({ ...prev, progress }));
+      });
+
+      setEmbeddingState({
+        isEmbedding: false,
+        isEmbedded: true,
+        progress: null,
+        serializedIndex: result.serializedIndex,
+        chunks: result.chunks as unknown as PDFChunk[],
+        error: null,
+      });
+    } catch (error) {
+      setEmbeddingState((prev) => ({
+        ...prev,
+        isEmbedding: false,
+        isEmbedded: false,
+        error: error instanceof Error ? error.message : "Failed to embed PDF",
+        progress: null,
+      }));
+    }
+  }, [pdfFile]);
 
   const handleDragOver = (e: DragEvent) => {
     e.preventDefault();
@@ -107,11 +178,12 @@ export default function Home() {
         <div className="h-12 flex items-center px-6 border-b border-slate-400">
           <span className="text-sm font-bold text-slate-700">📖 Library</span>
         </div>
-        <div className="flex-1 p-4">
+        <div className="flex-1 p-4 space-y-4">
+          {/* PDF Card */}
           <div className="w-full rounded-lg border border-slate-400 bg-white/80 p-3 shadow-sm">
             <div className="flex items-center gap-3">
               <span className="text-xl">📄</span>
-              <div className="overflow-hidden">
+              <div className="overflow-hidden flex-1">
                 <p className="text-[10px] font-bold text-slate-700 truncate">
                   {pdfFile?.name}
                 </p>
@@ -119,10 +191,68 @@ export default function Home() {
               </div>
             </div>
           </div>
+
+          {/* Embedding Status Card */}
+          <div className="w-full rounded-lg border border-slate-400 bg-white/80 p-3 shadow-sm">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                {embeddingState.isEmbedded ? (
+                  <>
+                    <div className="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_5px_#22c55e] animate-pulse"></div>
+                    <span className="text-[10px] font-bold text-green-600">EMBEDDED</span>
+                  </>
+                ) : embeddingState.isEmbedding ? (
+                  <>
+                    <div className="w-2 h-2 rounded-full bg-amber-500 shadow-[0_0_5px_#f59e0b] animate-pulse"></div>
+                    <span className="text-[10px] font-bold text-amber-600">PROCESSING</span>
+                  </>
+                ) : embeddingState.error ? (
+                  <>
+                    <div className="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_5px_#ef4444]"></div>
+                    <span className="text-[10px] font-bold text-red-600">ERROR</span>
+                  </>
+                ) : (
+                  <>
+                    <div className="w-2 h-2 rounded-full bg-slate-400"></div>
+                    <span className="text-[10px] font-bold text-slate-500">NOT EMBEDDED</span>
+                  </>
+                )}
+              </div>
+
+              {embeddingState.isEmbedded && (
+                <p className="text-[9px] text-slate-500">
+                  ✓ {embeddingState.chunks.length} chunks indexed in Voy
+                </p>
+              )}
+
+              {embeddingState.error && (
+                <p className="text-[9px] text-red-500">{embeddingState.error}</p>
+              )}
+
+              {!embeddingState.isEmbedded && !embeddingState.isEmbedding && (
+                <button
+                  onClick={handleEmbedPDF}
+                  className="w-full aqua-button text-[10px] py-1"
+                >
+                  🧠 Embed Document
+                </button>
+              )}
+            </div>
+          </div>
         </div>
         <div className="p-4 border-t border-slate-400">
           <button
-            onClick={() => setIsConfigured(false)}
+            onClick={() => {
+              setIsConfigured(false);
+              setEmbeddingState({
+                isEmbedding: false,
+                isEmbedded: false,
+                progress: null,
+                serializedIndex: null,
+                chunks: [],
+                error: null,
+              });
+            }}
             className="text-xs font-bold text-slate-600 hover:text-blue-600"
           >
             🚪 Eject Document
@@ -134,37 +264,112 @@ export default function Home() {
       <section className="flex flex-1 flex-col bg-white">
         <header className="h-12 flex items-center justify-between px-8 brushed-metal border-b border-slate-400">
           <h2 className="text-xs font-bold text-slate-600 italic">
-            Untitled Document
+            {pdfFile?.name || "Untitled Document"}
           </h2>
           <div className="flex items-center gap-2">
-            <div className="w-2 h-2 rounded-full bg-blue-500 shadow-[0_0_5px_#3b82f6]"></div>
-            <span className="text-[10px] font-bold text-slate-500 uppercase">
-              Aqua Active
-            </span>
+            {embeddingState.isEmbedded ? (
+              <>
+                <div className="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_5px_#22c55e]"></div>
+                <span className="text-[10px] font-bold text-green-600 uppercase">
+                  Voy Indexed
+                </span>
+              </>
+            ) : (
+              <>
+                <div className="w-2 h-2 rounded-full bg-blue-500 shadow-[0_0_5px_#3b82f6]"></div>
+                <span className="text-[10px] font-bold text-slate-500 uppercase">
+                  Aqua Active
+                </span>
+              </>
+            )}
           </div>
         </header>
 
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#f5f5f5]">
-          <div className="max-w-sm space-y-4">
-            <div className="text-7xl opacity-80">🖥️</div>
-            <h3 className="text-lg font-bold text-slate-700">
-              Ready for Processing
-            </h3>
-            <p className="text-sm text-slate-500 leading-relaxed">
-              Please insert a document into the library to begin the analytical
-              process.
-            </p>
-          </div>
+          {embeddingState.isEmbedding && embeddingState.progress ? (
+            /* Embedding Progress View */
+            <div className="max-w-md w-full space-y-6">
+              <div className="text-6xl animate-bounce">🧠</div>
+              <h3 className="text-lg font-bold text-slate-700">
+                Embedding Document
+              </h3>
+              <div className="mac-recessed p-4 space-y-3">
+                <p className="text-sm text-slate-600">
+                  {embeddingState.progress.message}
+                </p>
+                {embeddingState.progress.total > 0 && (
+                  <>
+                    <div className="w-full bg-slate-300 rounded-full h-3 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-blue-400 to-blue-600 transition-all duration-300"
+                        style={{
+                          width: `${(embeddingState.progress.current / embeddingState.progress.total) * 100}%`,
+                        }}
+                      ></div>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      {embeddingState.progress.current} / {embeddingState.progress.total} chunks
+                    </p>
+                  </>
+                )}
+              </div>
+              <p className="text-xs text-slate-400">
+                Using Transformers.js with all-MiniLM-L6-v2 model
+              </p>
+            </div>
+          ) : embeddingState.isEmbedded ? (
+            /* Embedded Success View */
+            <div className="max-w-sm space-y-4">
+              <div className="text-7xl">✅</div>
+              <h3 className="text-lg font-bold text-green-700">
+                Document Embedded Successfully!
+              </h3>
+              <div className="mac-recessed p-4 space-y-2 text-left">
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-600">Chunks indexed:</span>
+                  <span className="font-bold text-slate-800">{embeddingState.chunks.length}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-600">Vector store:</span>
+                  <span className="font-bold text-blue-600">Voy</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-600">Embedding model:</span>
+                  <span className="font-bold text-slate-800">MiniLM-L6-v2</span>
+                </div>
+              </div>
+              <p className="text-sm text-slate-500 leading-relaxed">
+                Your document is ready for semantic search. Ask questions in the chat below!
+              </p>
+            </div>
+          ) : (
+            /* Default View */
+            <div className="max-w-sm space-y-4">
+              <div className="text-7xl opacity-80">🖥️</div>
+              <h3 className="text-lg font-bold text-slate-700">
+                Ready for Processing
+              </h3>
+              <p className="text-sm text-slate-500 leading-relaxed">
+                Click &quot;Embed Document&quot; in the sidebar to create vector embeddings for semantic search.
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="p-6 brushed-metal border-t border-slate-400">
           <div className="mx-auto max-w-3xl flex gap-3">
             <input
               type="text"
-              placeholder="Enter command..."
-              className="mac-input flex-1"
+              placeholder={embeddingState.isEmbedded ? "Ask a question about your document..." : "Embed document first to enable chat..."}
+              disabled={!embeddingState.isEmbedded}
+              className={`mac-input flex-1 ${!embeddingState.isEmbedded ? "opacity-50" : ""}`}
             />
-            <button className="aqua-button">Send</button>
+            <button 
+              disabled={!embeddingState.isEmbedded}
+              className={`aqua-button ${!embeddingState.isEmbedded ? "opacity-50 grayscale cursor-not-allowed" : ""}`}
+            >
+              Send
+            </button>
           </div>
         </div>
       </section>
