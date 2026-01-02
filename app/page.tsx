@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, DragEvent, useCallback } from "react";
+import { useState, DragEvent, useCallback, useRef, useEffect } from "react";
 import { extractTextFromPDF, splitTextIntoChunks } from "../lib/pdfUtils";
-import { PDFChunk } from "../lib/types";
+import { PDFChunk, ChatMessage } from "../lib/types";
 import { embedPDFToVoy, EmbeddingProgress, searchVoy } from "../lib/embeddingStore";
+import { streamChatResponse } from "../lib/chatUtils";
 
 interface EmbeddingState {
   isEmbedding: boolean;
@@ -26,6 +27,18 @@ export default function Home() {
     chunks: [],
     error: null,
   });
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [currentMessage, setCurrentMessage] = useState<string>("");
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [chatMessages]);
 
   const handleEmbedPDF = useCallback(async () => {
     if (!pdfFile) return;
@@ -103,6 +116,87 @@ export default function Home() {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) setPdfFile(file);
+  };
+
+  const handleSendMessage = async () => {
+    if (!currentMessage.trim() || !embeddingState.isEmbedded || isGenerating) {
+      return;
+    }
+
+    const userMessage: ChatMessage = {
+      role: "user",
+      content: currentMessage.trim(),
+      timestamp: Date.now(),
+    };
+
+    setChatMessages((prev) => [...prev, userMessage]);
+    setCurrentMessage("");
+    setIsGenerating(true);
+
+    try {
+      // Create a temporary assistant message that we'll update with streaming content
+      const assistantMessageId = Date.now();
+      const assistantMessage: ChatMessage = {
+        role: "assistant",
+        content: "",
+        timestamp: assistantMessageId,
+      };
+
+      setChatMessages((prev) => [...prev, assistantMessage]);
+
+      let fullResponse = "";
+      const { relevantChunks } = await streamChatResponse(
+        userMessage.content,
+        hfApiKey,
+        chatMessages,
+        (chunk) => {
+          fullResponse += chunk;
+          setChatMessages((prev) => {
+            const newMessages = [...prev];
+            const lastMessage = newMessages[newMessages.length - 1];
+            if (lastMessage && lastMessage.role === "assistant") {
+              lastMessage.content = fullResponse;
+            }
+            return newMessages;
+          });
+        }
+      );
+
+      // Update the final message with relevant chunks
+      setChatMessages((prev) => {
+        const newMessages = [...prev];
+        const lastMessage = newMessages[newMessages.length - 1];
+        if (lastMessage && lastMessage.role === "assistant") {
+          lastMessage.relevantChunks = relevantChunks;
+        }
+        return newMessages;
+      });
+    } catch (error) {
+      const errorMessage: ChatMessage = {
+        role: "assistant",
+        content: `Error: ${error instanceof Error ? error.message : "Failed to generate response"}`,
+        timestamp: Date.now(),
+      };
+      setChatMessages((prev) => {
+        // Replace the last assistant message with error
+        const newMessages = [...prev];
+        if (newMessages[newMessages.length - 1]?.role === "assistant") {
+          newMessages[newMessages.length - 1] = errorMessage;
+        } else {
+          newMessages.push(errorMessage);
+        }
+        return newMessages;
+      });
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleKeyPress = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSendMessage();
+    }
   };
 
   if (!isConfigured) {
@@ -277,11 +371,20 @@ export default function Home() {
             </div>
           </div>
         </div>
-        <div className="p-4 border-t border-slate-400">
+        <div className="p-4 border-t border-slate-400 space-y-2">
+          {chatMessages.length > 0 && (
+            <button
+              onClick={() => setChatMessages([])}
+              className="w-full text-xs font-bold text-slate-600 hover:text-amber-600 mb-2"
+            >
+              🧹 Clear Chat
+            </button>
+          )}
           <button
             onClick={() => {
               setIsConfigured(false);
               setHfApiKey("");
+              setChatMessages([]);
               setEmbeddingState({
                 isEmbedding: false,
                 isEmbedded: false,
@@ -323,7 +426,7 @@ export default function Home() {
           </div>
         </header>
 
-        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#f5f5f5]">
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#f5f5f5] overflow-y-auto">
           {embeddingState.isEmbedding && embeddingState.progress ? (
             /* Embedding Progress View */
             <div className="max-w-md w-full space-y-6">
@@ -355,12 +458,12 @@ export default function Home() {
                 Using Hugging Face API with EmbeddingGemma-300M
               </p>
             </div>
-          ) : embeddingState.isEmbedded ? (
-            /* Embedded Success View */
+          ) : embeddingState.isEmbedded && chatMessages.length === 0 ? (
+            /* Ready to Chat View */
             <div className="max-w-sm space-y-4">
               <div className="text-7xl">✅</div>
               <h3 className="text-lg font-bold text-green-700">
-                Document Embedded Successfully!
+                Document Ready!
               </h3>
               <div className="mac-recessed p-4 space-y-2 text-left">
                 <div className="flex justify-between text-sm">
@@ -368,8 +471,8 @@ export default function Home() {
                   <span className="font-bold text-slate-800">{embeddingState.chunks.length}</span>
                 </div>
                 <div className="flex justify-between text-sm">
-                  <span className="text-slate-600">Vector store:</span>
-                  <span className="font-bold text-blue-600">Voy</span>
+                  <span className="text-slate-600">Chat model:</span>
+                  <span className="font-bold text-blue-600">Gemma-2-2B-IT</span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-slate-600">Embedding model:</span>
@@ -377,8 +480,58 @@ export default function Home() {
                 </div>
               </div>
               <p className="text-sm text-slate-500 leading-relaxed">
-                Your document is ready for semantic search. Ask questions in the chat below!
+                Your document is ready! Start asking questions in the chat below.
               </p>
+            </div>
+          ) : embeddingState.isEmbedded && chatMessages.length > 0 ? (
+            /* Chat Messages View */
+            <div className="w-full max-w-4xl h-full flex flex-col">
+              <div className="flex-1 overflow-y-auto space-y-4 pb-4">
+                {chatMessages.map((message, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                  >
+                    <div
+                      className={`max-w-[80%] rounded-lg p-4 ${
+                        message.role === "user"
+                          ? "bg-blue-500 text-white"
+                          : "bg-white border border-slate-300 text-slate-800"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        <span className="text-lg">
+                          {message.role === "user" ? "👤" : "🤖"}
+                        </span>
+                        <div className="flex-1">
+                          <p className="text-sm leading-relaxed whitespace-pre-wrap">
+                            {message.content || (isGenerating && idx === chatMessages.length - 1 ? "Thinking..." : "")}
+                          </p>
+                          {message.relevantChunks && message.relevantChunks.length > 0 && (
+                            <div className="mt-3 pt-3 border-t border-slate-200">
+                              <p className="text-xs text-slate-500 font-bold mb-2">
+                                📚 Sources: {message.relevantChunks.length} relevant chunks
+                              </p>
+                              <div className="space-y-1">
+                                {message.relevantChunks.map((chunk, cidx) => (
+                                  <div key={cidx} className="text-xs text-slate-600 bg-slate-50 p-2 rounded">
+                                    <span className="font-bold">Page {chunk.page}:</span>{" "}
+                                    {chunk.text.substring(0, 100)}...
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          <p className="text-[10px] text-slate-400 mt-2">
+                            {new Date(message.timestamp).toLocaleTimeString()}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                <div ref={messagesEndRef} />
+              </div>
             </div>
           ) : (
             /* Default View */
@@ -398,15 +551,19 @@ export default function Home() {
           <div className="mx-auto max-w-3xl flex gap-3">
             <input
               type="text"
+              value={currentMessage}
+              onChange={(e) => setCurrentMessage(e.target.value)}
+              onKeyPress={handleKeyPress}
               placeholder={embeddingState.isEmbedded ? "Ask a question about your document..." : "Embed document first to enable chat..."}
-              disabled={!embeddingState.isEmbedded}
-              className={`mac-input flex-1 ${!embeddingState.isEmbedded ? "opacity-50" : ""}`}
+              disabled={!embeddingState.isEmbedded || isGenerating}
+              className={`mac-input flex-1 ${!embeddingState.isEmbedded || isGenerating ? "opacity-50" : ""}`}
             />
             <button 
-              disabled={!embeddingState.isEmbedded}
-              className={`aqua-button ${!embeddingState.isEmbedded ? "opacity-50 grayscale cursor-not-allowed" : ""}`}
+              onClick={handleSendMessage}
+              disabled={!embeddingState.isEmbedded || !currentMessage.trim() || isGenerating}
+              className={`aqua-button ${!embeddingState.isEmbedded || !currentMessage.trim() || isGenerating ? "opacity-50 grayscale cursor-not-allowed" : ""}`}
             >
-              Send
+              {isGenerating ? "..." : "Send"}
             </button>
           </div>
         </div>

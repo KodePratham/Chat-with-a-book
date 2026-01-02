@@ -12,3 +12,16 @@ export interface VoySearchResult {
   page: number;
   similarity: number;
 }
+
+export interface ChatMessage {
+  role: "user" | "assistant" | "system";
+  content: string;
+  timestamp: number;
+  relevantChunks?: (PDFChunk & { similarity: number })[];
+}
+
+export interface ChatState {
+  messages: ChatMessage[];
+  isLoading: boolean;
+  error: string | null;
+}
